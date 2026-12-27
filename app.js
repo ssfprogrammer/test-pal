@@ -2,9 +2,11 @@
 const $app = document.getElementById("app");
 const LS_KEY = "tpal-v1";
 const LETRAS = "ABCDE";
-const TEMAS_EXTRA = { politraumatizado: "Politraumatizado", "rodilla-traumatica": "Rodilla traumática", otros: "Otros" };
+const TEMAS_EXTRA = { politraumatizado: "Politraumatizado", "rodilla-traumatica": "Rodilla traumática", otros: "Otros", "psiq-otros": "Otros (urgencias, suicidio…)" };
 
-let DATA = null;
+let ALL = null;   // todas las asignaturas
+let DATA = null;  // asignatura actual
+let subjIds = new Set();
 let byId = new Map();
 let quiz = null; // sesión en curso
 let tick = null;
@@ -22,6 +24,10 @@ function load() {
 let ST = load();
 const save = () => { try { localStorage.setItem(LS_KEY, JSON.stringify(ST)); } catch { /* lleno o bloqueado */ } };
 
+// Claves de notas: Trauma conserva las antiguas (compatibilidad)
+const bestKey = (k) => (DATA.id === "trauma" ? k : `${DATA.id}:${k}`);
+const histSubj = (x) => x.subj || "trauma";
+
 function h(html) { $app.innerHTML = html; window.scrollTo(0, 0); }
 function on(sel, ev, fn) { $app.querySelectorAll(sel).forEach((el) => el.addEventListener(ev, fn)); }
 function stopTimer() { if (tick) { clearInterval(tick); tick = null; } }
@@ -31,36 +37,60 @@ function temaTitulo(slug) {
   return t ? t.titulo : TEMAS_EXTRA[slug] || slug;
 }
 
-// ---------- inicio ----------
+// ---------- portada ----------
+function portada() {
+  stopTimer(); quiz = null; DATA = null;
+  if (location.hash) history.replaceState(null, "", location.pathname);
+  document.title = "Tests de Medicina";
+  h(`<h1>Elige asignatura</h1><div class="hero">${ALL.asignaturas.map((a) => {
+    const n = a.temas.reduce((x, t) => x + t.preguntas.length, 0);
+    return `<button class="card" data-subj="${esc(a.id)}"><span class="t">${esc(a.emoji)} ${esc(a.nombre)}</span><span class="m">${a.temas.length} temas · ${n} preguntas${a.banco.length ? ` · ${a.banco.length} de exámenes reales` : ""}</span></button>`;
+  }).join("")}</div>`);
+  on("[data-subj]", "click", (e) => abrir(e.currentTarget.dataset.subj));
+}
+
+function abrir(id) {
+  const a = ALL.asignaturas.find((x) => x.id === id);
+  if (!a) return portada();
+  DATA = a;
+  subjIds = new Set([...a.temas.flatMap((t) => t.preguntas.map((q) => q.id)), ...a.banco.map((q) => q.id)]);
+  if (location.hash !== "#" + id) history.replaceState(null, "", "#" + id);
+  document.title = `Test · ${a.nombre}`;
+  home();
+}
+
+// ---------- inicio de asignatura ----------
 function home() {
   stopTimer(); quiz = null;
   const total = DATA.temas.reduce((a, t) => a + t.preguntas.length, 0);
-  const nFallos = Object.keys(ST.fallos).filter((id) => byId.has(id)).length;
+  const nFallos = Object.keys(ST.fallos).filter((id) => subjIds.has(id)).length;
   const grupos = {};
   for (const t of DATA.temas) (grupos[t.profesor === "Honrubia" ? "Otros" : t.profesor] ||= []).push(t);
 
-  let html = `<h1>Tests por tema</h1>
+  let html = `<p><button class="btn sec" id="back-subj">← Asignaturas</button></p><h1>${esc(DATA.emoji)} ${esc(DATA.nombre)}</h1>
   <p class="muted">${DATA.temas.length} temas · ${total} preguntas propias${DATA.banco.length ? ` · ${DATA.banco.length} preguntas de exámenes reales` : ""}</p>
   <div class="hero">
-    <button class="card" data-go="simulacro"><span class="t">📝 Simulacro de examen final</span><span class="m">50 preguntas de todo el temario · 75 min · −0,33</span></button>
+    <button class="card" data-go="simulacro"><span class="t">📝 Simulacro de examen final</span><span class="m">${DATA.simulacro.n} preguntas de todo el temario · ${DATA.simulacro.min} min · −0,33</span></button>
     ${DATA.banco.length ? `<button class="card" data-go="banco"><span class="t">📚 Exámenes reales</span><span class="m">Preguntas de años anteriores, por tema o al azar</span></button>` : ""}
     <button class="card" data-go="fallos" ${nFallos ? "" : "disabled"}><span class="t">🔁 Repasar mis fallos</span><span class="m">${nFallos ? `${nFallos} preguntas pendientes` : "Aún no tienes fallos guardados"}</span></button>
   </div>`;
   for (const [prof, temas] of Object.entries(grupos)) {
     html += `<h2>${esc(prof === "Otros" ? "Otros temas" : prof)}</h2><div class="grid">`;
     for (const t of temas) {
-      const b = ST.best[t.slug];
+      const b = ST.best[bestKey(t.slug)];
       const badge = b == null ? "" : `<span class="badge ${b >= 5 ? "ok" : "bad"}">${nota10(b)}</span>`;
       html += `<button class="card" data-tema="${esc(t.slug)}"><span class="t">${esc(t.titulo)}${badge}</span><span class="m">${t.preguntas.length} preguntas</span></button>`;
     }
     html += `</div>`;
   }
-  if (ST.hist.length) {
-    html += `<h2>Últimos intentos</h2><div class="panel">${ST.hist.slice(-8).reverse().map((x) =>
+  const hist = ST.hist.filter((x) => histSubj(x) === DATA.id);
+  if (hist.length) {
+    html += `<h2>Últimos intentos</h2><div class="panel">${hist.slice(-8).reverse().map((x) =>
       `<div class="row"><span class="badge ${x.nota >= 5 ? "ok" : "bad"}">${nota10(x.nota)}</span> ${esc(x.titulo)} <span class="muted">· ${x.n} preg. · ${new Date(x.f).toLocaleDateString("es-ES")}</span></div>`).join("")}
       <p><button class="btn sec" id="reset">Borrar mi progreso</button></p></div>`;
   }
   h(html);
+  on("#back-subj", "click", portada);
   on("[data-tema]", "click", (e) => setup({ kind: "tema", slug: e.currentTarget.dataset.tema }));
   on("[data-go]", "click", (e) => {
     const g = e.currentTarget.dataset.go;
@@ -78,7 +108,7 @@ function pool(src, bancoTema) {
   if (src.kind === "tema") return DATA.temas.find((t) => t.slug === src.slug).preguntas;
   if (src.kind === "simulacro") return DATA.temas.flatMap((t) => t.preguntas);
   if (src.kind === "banco") return bancoTema && bancoTema !== "todos" ? DATA.banco.filter((q) => q.tema === bancoTema) : DATA.banco;
-  if (src.kind === "fallos") return Object.keys(ST.fallos).map((id) => byId.get(id)).filter(Boolean);
+  if (src.kind === "fallos") return Object.keys(ST.fallos).filter((id) => subjIds.has(id)).map((id) => byId.get(id)).filter(Boolean);
   return [];
 }
 
@@ -87,7 +117,7 @@ function setup(src) {
   const cfg = ST.cfg;
   let titulo, desc;
   if (src.kind === "tema") { const t = DATA.temas.find((x) => x.slug === src.slug); titulo = t.titulo; desc = `${t.profesor !== "Otros" ? t.profesor + " · " : ""}${t.pdf}`; }
-  if (src.kind === "simulacro") { titulo = "Simulacro de examen final"; desc = "Igual que el examen real: 50 preguntas, 75 minutos, una sola correcta y −0,33 por fallo."; }
+  if (src.kind === "simulacro") { titulo = "Simulacro de examen final"; desc = `Igual que el examen real: ${DATA.simulacro.n} preguntas, ${DATA.simulacro.min} minutos, una sola correcta y −0,33 por fallo.`; }
   if (src.kind === "banco") { titulo = "Exámenes reales"; desc = "Preguntas de exámenes de años anteriores. Las marcadas como «no oficial» las ha resuelto el asistente con el temario."; }
   if (src.kind === "fallos") { titulo = "Repasar mis fallos"; desc = "Cuando aciertes una pregunta aquí, sale de la lista."; }
 
@@ -129,9 +159,9 @@ function setup(src) {
     if (!fixed) { ST.cfg = { modo, penal, timer }; save(); }
     const bt = $app.querySelector("#btema")?.value;
     let qs = shuffle(pool(src, bt));
-    const n = fixed ? 50 : Number($app.querySelector("#num").value);
+    const n = fixed ? DATA.simulacro.n : Number($app.querySelector("#num").value);
     qs = qs.slice(0, n);
-    start({ src, titulo: src.kind === "banco" && bt && bt !== "todos" ? `Exámenes reales · ${temaTitulo(bt)}` : titulo, qs, modo, penal, timer, segs: fixed ? 75 * 60 : Math.round(qs.length * 90) });
+    start({ src, titulo: src.kind === "banco" && bt && bt !== "todos" ? `Exámenes reales · ${temaTitulo(bt)}` : titulo, qs, modo, penal, timer, segs: fixed ? DATA.simulacro.min * 60 : Math.round(qs.length * 90) });
   });
 }
 
@@ -230,9 +260,9 @@ function finish() {
     if (modo === "examen") registrarFallo(it.q, it.resp === it.q.c);
   }
   const nota = Math.max(0, (neto / items.length) * 10);
-  const key = src.kind === "tema" ? src.slug : src.kind;
+  const key = bestKey(src.kind === "tema" ? src.slug : src.kind);
   if (ST.best[key] == null || nota > ST.best[key]) ST.best[key] = nota;
-  ST.hist.push({ titulo: quiz.titulo, nota, n: items.length, f: Date.now() });
+  ST.hist.push({ subj: DATA.id, titulo: quiz.titulo, nota, n: items.length, f: Date.now() });
   ST.hist = ST.hist.slice(-50);
   save();
   results({ ok, bad, blank, nota });
@@ -265,16 +295,26 @@ function results({ ok, bad, blank, nota }) {
 // ---------- arranque ----------
 document.getElementById("home-btn").addEventListener("click", () => {
   if (quiz && !quiz.terminado && !confirm("¿Salir del test? Se perderán las respuestas de este intento.")) return;
-  home();
+  DATA ? home() : portada();
+});
+window.addEventListener("hashchange", () => {
+  if (!ALL || (quiz && !quiz.terminado)) return;
+  const id = location.hash.slice(1);
+  if (!id) portada(); else if (!DATA || DATA.id !== id) abrir(id);
 });
 window.addEventListener("beforeunload", (e) => { if (quiz && !quiz.terminado) e.preventDefault(); });
 
 fetch("data.json", { cache: "no-cache" })
   .then((r) => { if (!r.ok) throw new Error(r.status); return r.json(); })
   .then((d) => {
-    DATA = d;
-    for (const t of d.temas) for (const q of t.preguntas) byId.set(q.id, q);
-    for (const q of d.banco) byId.set(q.id, q);
-    home();
+    ALL = d;
+    for (const a of d.asignaturas) {
+      for (const t of a.temas) for (const q of t.preguntas) byId.set(q.id, q);
+      for (const q of a.banco) byId.set(q.id, q);
+    }
+    const h0 = location.hash.slice(1);
+    if (d.asignaturas.some((a) => a.id === h0)) abrir(h0);
+    else if (d.asignaturas.length === 1) abrir(d.asignaturas[0].id);
+    else portada();
   })
   .catch(() => h(`<p>No se han podido cargar las preguntas. Recarga la página.</p>`));
